@@ -2176,8 +2176,9 @@ const UW_SCHEMA = {
     cont:{type:"STRING", nullable:true, description:"CONTAINER NO. row only, e.g. B-17, V-46, NR"},
     a:{type:"NUMBER", nullable:true, description:"WT. OF CONTAINER row only"},
     b:{type:"NUMBER", nullable:true, description:"WT. OF WET SOIL + CONTAINER row only. Do NOT put this value in soilMold"},
-    c:{type:"NUMBER", nullable:true, description:"WT. OF DRY SOIL + CONTAINER row only. Do NOT put this value in soilMold"}
-  }, required:["no","cont","a","b","c"]}
+    c:{type:"NUMBER", nullable:true, description:"WT. OF DRY SOIL + CONTAINER row only. Do NOT put this value in soilMold"},
+    nums:{type:"ARRAY", nullable:true, items:{type:"NUMBER"}, description:"Cross-check: ALL handwritten decimal numbers in this column from CONTAINER NO. down to the end of the weighing block, TOP to BOTTOM, in order (normally 3 numbers: container weight, wet soil+container, dry soil+container). Empty if none."}
+  }, required:["no","cont","a","b","c","nums"]}
 };
 const SV_SCHEMA = {
   type:"ARRAY", items:{ type:"OBJECT", properties:{
@@ -2286,21 +2287,55 @@ async function runOcrUW(){
   if(!CFG.GEM_KEY) return openSettings('กรุณาใส่ Gemini API Key ก่อนใช้งานปุ่ม AI OCR');
   Swal.fire({title:'กำลังอ่านค่าด้วย AI...', text:'UNIT WEIGHT & WATER CONTENT', allowOutsideClick:false, didOpen:()=>Swal.showLoading()});
   try{
-    const prompt = `Read the UNIT WEIGHT & WATER CONTENT form as a TABLE, not as a free-form list.
-There are TWO separate tables in the image. Return ONE object for EVERY visible sample column, including samples 1-8 in the upper table and 9-15 in the lower table.
-Map values ONLY by the printed row label and the same sample column:
-- no = SAMPLE NO.
-- cont = CONTAINER NO.
-- a = WT. OF CONTAINER
-- b = WT. OF WET SOIL + CONTAINER
-- c = WT. OF DRY SOIL + CONTAINER
-- soilMold = WT. OF SOIL + MOLD
-- mold = WT. OF MOLD
-Critical: the handwritten values in WT. OF WET SOIL + CONTAINER and WT. OF DRY SOIL + CONTAINER belong to b and c. NEVER place them in soilMold or mold.
-Read handwriting exactly. Do not calculate. Blank/unreadable = null. Do not invent values. Preserve sample numbers exactly as written.`;
+    const prompt = `Read the UNIT WEIGHT & WATER CONTENT form as a TABLE, column by column.
+There may be TWO tables (upper and lower); the lower one is often blank. Return ONE object for EVERY sample column that has any handwriting (SAMPLE NO. or any number). Skip fully blank columns.
 
-    const arr = await callGemini(IMG.uw, prompt, 1200, UW_SCHEMA, 'Unit Weight');
+Handwritten weighing block of each column, TOP to BOTTOM, always in this order:
+  1) CONTAINER NO. (text, e.g. C-33, B-3, or NR)
+  2) WT. OF CONTAINER   -> a  (smallest number, e.g. 17.27)
+  3) WT. OF WET SOIL + CONTAINER -> b  (LARGEST number, e.g. 140.22)
+  4) WT. OF DRY SOIL + CONTAINER -> c  (between a and b, e.g. 119.41)
+There are THREE separate handwritten number rows. Never skip the wet row: if you see 3 numbers in a column, the 2nd is b and the 3rd is c. Always b > c > a (wet soil weighs more than dry soil).
+Other rows: no = SAMPLE NO. (keep exactly as written, e.g. SS-1, 2, 3); soilMold = WT. OF SOIL + MOLD; mold = WT. OF MOLD; depth, D, H from their own rows.
+NEVER put the weighing-block numbers into soilMold or mold. Ignore Thai remarks written in the margin; if a column only has a remark and no numbers, set a, b, c = null.
+Also fill "nums" with every handwritten decimal number of that column's weighing block, top to bottom (cross-check).
+Read handwriting exactly, keep 2 decimals as written. Do not calculate. Blank/unreadable = null. Do not invent values.`;
+
+    // ---- ตรวจความสมเหตุสมผล + ซ่อมแถวที่ OCR อ่านเลื่อน (b ต้อง > c > a) ----
+    const numOf = v => { const x = parseFloat(v); return Number.isFinite(x) ? x : null; };
+    const uwOK = it => { const a=numOf(it.a), b=numOf(it.b), c=numOf(it.c); return a!==null && b!==null && c!==null && b>c && c>a; };
+    const uwHasAny = it => [it.a,it.b,it.c].some(v=>numOf(v)!==null);
+    const uwRepair = it => {
+      let a=numOf(it.a), b=numOf(it.b), c=numOf(it.c);
+      const nums = (Array.isArray(it.nums)?it.nums:[]).map(numOf).filter(x=>x!==null);
+      const test = () => a!==null && b!==null && c!==null && b>c && c>a;
+      if(!test() && nums.length>=3){ [a,b,c] = nums.slice(-3); }
+      if(!test() && a!==null && b!==null && c!==null && c>b && b>a){ [b,c]=[c,b]; }      // สลับ wet/dry
+      return Object.assign({}, it, {a, b, c});
+    };
+
+    let arr = await callGemini(IMG.uw, prompt, 2048, UW_SCHEMA, 'Unit Weight');
     if(!Array.isArray(arr) || !arr.length) throw new Error('ไม่พบข้อมูลตัวอย่างในรูปภาพ');
+    const usage0 = arr.__gemUsage;
+    arr = arr.map(uwRepair);
+
+    // ถ้ายังผิดปกติ (เช่น b ว่าง/เลื่อนแถว) ให้อ่านซ้ำด้วยโมเดล Pro แล้วแทนเฉพาะตัวอย่างที่ผิด
+    let bad = arr.filter(it => uwHasAny(it) && !uwOK(it));
+    if(bad.length){
+      try{
+        const retry = await callGemini(IMG.uw, prompt, 2048, UW_SCHEMA, 'Unit Weight (ตรวจซ้ำ)', [CFG.GEM_FALLBACK]);
+        if(Array.isArray(retry)){
+          const rk = v => String(v??'').trim().toUpperCase().replace(/\s+/g,'');
+          retry.map(uwRepair).forEach(r=>{
+            if(!uwOK(r)) return;
+            const i = arr.findIndex(x => (rk(x.no) && rk(x.no)===rk(r.no)) || (rk(x.cont) && rk(x.cont)===rk(r.cont)));
+            if(i>=0 && !uwOK(arr[i])) arr[i] = Object.assign({}, arr[i], {a:r.a,b:r.b,c:r.c});
+          });
+        }
+      }catch(e){ console.warn('UW retry failed', e); }
+      bad = arr.filter(it => uwHasAny(it) && !uwOK(it));
+    }
+    arr.__gemUsage = usage0;
     const isBlankUW = u => !u.no && !u.cont && !u.depth && !u.D && !u.H && !u.soilMold && !u.mold &&
       (u.a===''||u.a===null||u.a===undefined) && (u.b===''||u.b===null||u.b===undefined) && (u.c===''||u.c===null||u.c===undefined);
     const blankQueue = UW.map((u,i)=>isBlankUW(u)?i:-1).filter(i=>i>=0);
@@ -2328,7 +2363,11 @@ Read handwriting exactly. Do not calculate. Blank/unreadable = null. Do not inve
     });
     renderUW(); syncSieveFromUW(true);
     Swal.close();
-    toast(gemUsageToast(arr.__gemUsage, `อ่านค่าสำเร็จ ${arr.length} ตัวอย่าง`),'success');
+    if(bad && bad.length){
+      toast(`อ่านสำเร็จ ${arr.length} ตัวอย่าง แต่ค่าน้ำหนักของ ${bad.map(x=>x.no||x.cont||'?').join(', ')} ดูผิดปกติ (ต้องมี Wet > Dry > Container) กรุณาตรวจแก้ในตาราง`,'warning');
+    } else {
+      toast(gemUsageToast(arr.__gemUsage, `อ่านค่าสำเร็จ ${arr.length} ตัวอย่าง`),'success');
+    }
   }catch(err){
     if(err.message==='NO_KEY') return openSettings('กรุณาใส่ Gemini API Key ก่อนใช้งานปุ่ม AI OCR');
     const msg = String(err.message||'');
