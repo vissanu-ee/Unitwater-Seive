@@ -677,7 +677,16 @@ function redactKey(t){let x=String(t);const k=(typeof CFG!=='undefined'&&CFG.GEM
 // Sample collections are intentionally dynamic. There is no 32-sample cap.
 // Excel supports far more than 32 columns/rows; the UI arrays can grow as needed.
 const SAMPLE_CAPACITY_NOTE = 'Dynamic sample capacity: >32 samples supported in every module.';
-function sampleNumberKey(v){ const n=String(v??'').trim().toUpperCase().replace(/[–—]/g,'-'); if(!n)return null; if(/^\d+(?:\D*)$/.test(n)) return Number((n.match(/^\d+/)||[])[0]); const m=n.match(/(?:SS|SAMPLE|NO)?[^0-9]*(\d+)/i); return m?Number(m[1]):null; }
+function sampleNumberKey(v){
+  let n=String(v??'').trim().toUpperCase().replace(/[–—]/g,'-').replace(/\s+/g,'');
+  if(!n)return null;
+  // แก้ OCR อ่านผิด: "S3-1" -> "SS-1" (ตัว S ตัวที่สองถูกอ่านเป็น 3)
+  n=n.replace(/^S3(?=[-_]\d+$)/,'SS');
+  if(/^\d+(?:\D*)$/.test(n)) return Number((n.match(/^\d+/)||[])[0]);
+  // รับเฉพาะรูปแบบ SS-1 / S-1 / SAMPLE-1 / NO.1 เท่านั้น (ห้ามดึงเลขตัวแรกที่เจอจากรหัสอื่น เช่น S3-1 -> 3)
+  const m=n.match(/^(?:SS|SAMPLE|NO|S)[-_.#]*(\d+)\D*$/);
+  return m?Number(m[1]):null;
+}
 function sampleSortNumber(v){ const n=sampleNumberKey(v); return n===null?Infinity:n; }
 function sortSieveSamples(){ if(!Array.isArray(SV)) return; SV.sort((a,b)=>sampleSortNumber(a?.no)-sampleSortNumber(b?.no) || String(a?.no??'').localeCompare(String(b?.no??''))); }
 function summarySampleKey(v){ const n=String(v??'').trim().toUpperCase().replace(/[–—]/g,'-').replace(/\s+/g,''); if(!n)return ''; const sn=sampleNumberKey(n); if(sn!==null)return `N${sn}`; const m=n.match(/(?:SS[-_]?|SAMPLE[-_]?|NO[-_]?)(\d+)/i); return m?`N${Number(m[1])}`:`T${n}`; }
