@@ -683,8 +683,8 @@ function sampleNumberKey(v){
   // แก้ OCR อ่านผิด: "S3-1" -> "SS-1" (ตัว S ตัวที่สองถูกอ่านเป็น 3)
   n=n.replace(/^S3(?=[-_]\d+$)/,'SS');
   if(/^\d+(?:\D*)$/.test(n)) return Number((n.match(/^\d+/)||[])[0]);
-  // รับเฉพาะรูปแบบ SS-1 / S-1 / SAMPLE-1 / NO.1 เท่านั้น (ห้ามดึงเลขตัวแรกที่เจอจากรหัสอื่น เช่น S3-1 -> 3)
-  const m=n.match(/^(?:SS|SAMPLE|NO|S)[-_.#]*(\d+)\D*$/);
+  // รับ 'ตัวอักษรนำหน้า + เลขเดียว' เช่น SS-1 / ST-1 / SAMPLE-1 / NO.1 (ห้ามดึงเลขตัวแรกที่เจอจากรหัสอื่น เช่น S3-1 -> 3)
+  const m=n.match(/^(?:[A-Z]{1,8})[-_.#]*(\d+)\D*$/);   // SS-1, ST-1, UD-2, SAMPLE-3, NO.4 ... (S3-1 / B1-2 ไม่เข้าเงื่อนไข)
   return m?Number(m[1]):null;
 }
 function sampleSortNumber(v){ const n=sampleNumberKey(v); return n===null?Infinity:n; }
